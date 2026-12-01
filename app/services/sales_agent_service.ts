@@ -103,7 +103,12 @@ const CARRITOS = new Map<string, Carrito>()
 const CARRITO_TTL_MS = 48 * 60 * 60 * 1000
 const claveCarrito = (businessId: number, phone: string) =>
   `${businessId}|${phone.replace(/\D/g, '').slice(-9) || phone}`
-const HISTORIAL_MAX = 24
+const HISTORIAL_MAX = 40
+const HISTORIAL_DIAS = 7
+/** Cuánto atrás se mira si una persona del equipo atendió al cliente. */
+const HUMANO_DIAS = 30
+/** Prefijo de los mensajes que escribió una persona del equipo, en el historial. */
+const MARCA_HUMANO = '[Escrito por una persona del equipo]'
 
 const normalizar = (t: string) => t.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').trim()
 
@@ -115,8 +120,18 @@ export default class SalesAgentService {
     return Boolean(env.get('OPENAI_API_KEY'))
   }
 
-  static pausaHumanoMin() {
+  /** Pausa por defecto del servidor, para los negocios que no eligieron una. */
+  static pausaHumanoPorDefecto() {
     return Number(env.get('AI_AGENT_HUMAN_PAUSE_MIN') ?? 120)
+  }
+
+  /**
+   * Cuánto calla el asistente con un cliente después de que una persona del
+   * negocio le escribe. La elige cada negocio en «Vendedor IA».
+   */
+  static pausaHumanoMin(business?: Business | null) {
+    const propia = business ? SellerConfigService.config(business).pausaHumanoMin : null
+    return propia ?? this.pausaHumanoPorDefecto()
   }
 
   /** ¿El dueño tomó esta conversación? Mientras tanto el asistente calla. */
@@ -176,6 +191,14 @@ export default class SalesAgentService {
       return { reply: saludoCompleto, media: extras.media }
 
     const ctx: Contexto = { business, phone, media: [], pedidoCreado: null, imagenes, mensajeId }
+    // Si responde a la foto de un producto, el modelo recibe su id real: sin
+    // esto lo adivina, «ver_producto» falla y le dice al cliente que no hay.
+    const citados = await this.productosCitados(business, texto)
+    const textoModelo = citados.length
+      ? `${texto}\n[Nota interna, no la menciones: el producto citado es ${citados
+          .map((p) => `«${p.name}» (productoId: ${p.id})`)
+          .join(', ')}. Usa ese productoId con "ver_producto".]`
+      : texto
     const messages: MensajeChat[] = [
       {
         role: 'system',
@@ -193,13 +216,13 @@ export default class SalesAgentService {
         // Con fotos, el mensaje va en partes: el texto y cada imagen (el modelo las ve).
         content: imagenes.length
           ? [
-              { type: 'text', text: texto },
+              { type: 'text', text: textoModelo },
               ...imagenes.map((i) => ({
                 type: 'image_url' as const,
                 image_url: { url: `data:${i.mime};base64,${i.data}`, detail: 'auto' as const },
               })),
             ]
-          : texto,
+          : textoModelo,
       },
     ]
 
@@ -265,11 +288,42 @@ export default class SalesAgentService {
       final = `¡Listo! Registramos tu pedido *${ctx.pedidoCreado.code}*. Síguelo aquí: ${NotificationService.enlaceSeguimiento(business, ctx.pedidoCreado)}`
     }
 
+    // Por si el modelo copia la marca de los mensajes del equipo: el cliente no la ve.
+    if (final) final = final.split(MARCA_HUMANO).join('').trim() || null
     let reply = final ? this.formatoWhatsapp(final) : null
     if (primero && cfg.saludo.modo === 'exacto_responde') {
       reply = reply ? `${saludoCompleto}\n\n${reply}` : saludoCompleto
     }
     return { reply, media: [...ctx.media, ...extras.media] }
+  }
+
+  /**
+   * Productos de las fotos a las que responde el cliente. El bot antepone
+   * «[El cliente responde a tu foto: «*Nombre*\nS/45.00»]»: la primera línea
+   * de la descripción es el nombre del producto tal como está en el catálogo.
+   */
+  private static async productosCitados(business: Business, texto: string) {
+    const nombres = new Set<string>()
+    for (const m of texto.matchAll(/\[El cliente responde a (?:tu|una) foto[^«]*«([^»]+)»\]/g)) {
+      const primera = (m[1].split('\n')[0] ?? '')
+        .replace(/^📷\s*/, '')
+        .replace(/\*/g, '')
+        .trim()
+      if (primera.length >= 3) nombres.add(normalizar(primera).replace(/\s+/g, ' '))
+    }
+    if (!nombres.size) return []
+    const productos = await Product.query()
+      .where('business_id', business.id)
+      .andWhere('status', 'activo')
+      .where((q) => {
+        // Espacios dobles en el nombre (frecuentes al cargar productos) no impiden el cruce.
+        for (const n of [...nombres].slice(0, 5)) {
+          q.orWhereRaw(`regexp_replace(trim(${SIN_TILDES('name')}), '\\s+', ' ', 'g') = ?`, [n])
+        }
+      })
+      .select('id', 'name')
+      .limit(5)
+    return productos
   }
 
   /** Enlace público de la ficha de un producto en la tienda online. */
@@ -442,7 +496,7 @@ export default class SalesAgentService {
     const filas = await WhatsappMessage.query()
       .where('business_id', businessId)
       .andWhere('contact', contacto)
-      .andWhere('created_at', '>', DateTime.now().minus({ days: 3 }).toSQL()!)
+      .andWhere('created_at', '>', DateTime.now().minus({ days: HISTORIAL_DIAS }).toSQL()!)
       .if(excluirId, (q) => q.whereNot('id', excluirId!))
       .orderBy('id', 'desc')
       .limit(HISTORIAL_MAX)
@@ -450,17 +504,39 @@ export default class SalesAgentService {
     const salida: MensajeChat[] = []
     for (const f of filas.reverse()) {
       const role = f.direction === 'in' ? 'user' : 'assistant'
+      // Lo que escribió una persona del equipo (desde su celular o el panel) va
+      // marcado: son acuerdos reales con el cliente aunque el pedido no esté en
+      // el sistema, y el modelo debe tomarlos en cuenta.
+      const cuerpo = f.direction === 'out' && !f.automatic ? `${MARCA_HUMANO} ${f.body}` : f.body
       const previo = salida[salida.length - 1]
       // Mensajes seguidos del mismo lado se juntan (el modelo espera turnos alternos).
       if (previo && previo.role === role && typeof previo.content === 'string') {
-        previo.content += `\n${f.body}`
+        previo.content += `\n${cuerpo}`
       } else {
-        salida.push({ role, content: f.body } as MensajeChat)
+        salida.push({ role, content: cuerpo } as MensajeChat)
       }
     }
     // Un historial que arranca con el asistente confunde al modelo.
     while (salida[0]?.role === 'assistant') salida.shift()
     return salida
+  }
+
+  /**
+   * ¿Una persona del equipo le escribió a este cliente hace poco? Entonces
+   * pudo acordar un pedido por chat que nunca se cargó en el sistema.
+   */
+  private static async atendidoPorHumano(businessId: number, phone: string) {
+    const contacto = phone.replace(/\D/g, '').slice(-9)
+    if (!contacto) return false
+    const fila = await WhatsappMessage.query()
+      .where('business_id', businessId)
+      .andWhere('contact', contacto)
+      .andWhere('direction', 'out')
+      .andWhere('automatic', false)
+      .andWhere('created_at', '>', DateTime.now().minus({ days: HUMANO_DIAS }).toSQL()!)
+      .select('id')
+      .first()
+    return Boolean(fila)
   }
 
   /**
@@ -507,6 +583,16 @@ export default class SalesAgentService {
     }
     if (comprobantes.length) {
       lineas.push('- Ese pago YA LO TENEMOS: no le pidas el comprobante otra vez.')
+    }
+    if (await this.atendidoPorHumano(business.id, phone)) {
+      lineas.push(
+        `- A este cliente lo atendió una PERSONA DEL EQUIPO por chat (sus mensajes vienen marcados ${MARCA_HUMANO}). Lo que esa persona le dijo o acordó (pedido, envío, agencia, saldo, cómo pagar) ES REAL aunque el pedido no figure en el sistema: el equipo a veces cierra pedidos por chat sin registrarlos. Úsalo para responder y nunca le digas que su pedido no existe o que no lo encuentras.`
+      )
+      if (!pedidos.length) {
+        lineas.push(
+          '- Si pregunta por ese pedido y la respuesta no está en la conversación (clave o código de recojo, si ya se validó su pago, cambios), dile con naturalidad lo que sí sabes por el chat y usa "derivar_a_humano" para que la persona del equipo le responda.'
+        )
+      }
     }
     const carrito = CARRITOS.get(claveCarrito(business.id, phone))
     if (carrito && Date.now() - carrito.en < CARRITO_TTL_MS) {
@@ -709,7 +795,9 @@ ${
 - Tras crear el pedido, dale el código, el total y el enlace de seguimiento; si el pago es por adelantado, explica cómo pagar con los métodos de pago de arriba (lista los activos con su número y titular) y pídele que mande la foto del comprobante. Los QR marcados «al confirmar» se envían solos con tu respuesta; si pide el QR de otro método, usa "enviar_qr_pago".
 - ENLACES DE PRODUCTO: si el cliente pide el link, la página o "dónde lo veo" de un producto, pásale el "enlace" de ese producto (viene en "buscar_productos" y "ver_producto"). El enlace del catálogo es solo para ver la tienda completa: no lo uses cuando pregunta por un producto concreto. Nunca armes enlaces a mano.
 - RESPUESTAS A UN MENSAJE: si el texto del cliente empieza con "[El cliente responde a tu foto: «…»]" (o a un mensaje o a una foto), se refiere a ESE producto o mensaje. "Este", "ese", "lo quiero", "¿precio?", "¿hay en M?" hablan de él: búscalo por su nombre con "buscar_productos"/"ver_producto" y sigue con él, sin preguntarle cuál es. Si le enviaste varias fotos y responde sin citar ninguna, pregúntale cuál le gustó.
-- Si pregunta por un pedido que ya hizo, usa "mis_pedidos".
+- Si pregunta por un pedido que ya hizo, usa "mis_pedidos" y lee también la conversación. Nunca le digas "no encuentro tu pedido" ni "no hay pedidos registrados" si en el chat se habló de su pedido: responde con lo que se acordó ahí y, si te falta un dato, usa "derivar_a_humano".
+- MENSAJES DEL EQUIPO: los mensajes del historial que empiezan con ${MARCA_HUMANO} los escribió una persona del negocio (no tú). Lo que dijo esa persona vale: precios, promociones, stock, envío, agencia, saldo y cómo pagar. No la contradigas, sigue desde donde quedó y no repitas preguntas que ya respondió el cliente. Nunca escribas esa marca en tus respuestas.
+- NO INVENTES ACCIONES: solo di "ya registré tu pedido" (o que está creado o confirmado) si "crear_pedido" lo creó en ESTE turno o si aparece en ESTADO DE ESTE CLIENTE. Si una persona del equipo dijo que ella lo registraría, no digas que tú lo registraste: di que el equipo lo está registrando y, si el cliente necesita una confirmación, usa "derivar_a_humano".
 - Si el cliente manda una foto, MÍRALA y actúa según lo que sea:
   · Captura o foto de un producto (de esta tienda u otra): identifica qué es (nombre, tipo, color) y búscalo con "buscar_productos" para darle precio y disponibilidad reales.
   · Comprobante de pago (captura de Yape, Plin, transferencia o voucher): léelo (monto, método, número de operación, fecha, titular) y usa SIEMPRE "registrar_comprobante", aunque el pedido aún no exista. Dile que lo recibiste y que el negocio lo valida en breve; nunca digas que el pago ya está confirmado. Si aún no hay pedido y el cliente ya eligió productos y entrega y tienes sus datos, crea el pedido en ESTA MISMA respuesta (cotizar_pedido y crear_pedido) y dale el código; si falta algo, pide solo eso.
@@ -927,7 +1015,14 @@ FORMATO (WhatsApp, no Markdown)
         v.preload('attributes', (a) => a.preload('value', (val) => val.preload('attribute')))
       )
       .first()
-    if (!p) return { error: 'Ese producto no existe o ya no está disponible.' }
+    if (!p) {
+      // Casi siempre es un productoId mal pasado, no un producto agotado: que el
+      // modelo lo busque de nuevo en vez de decirle al cliente que no hay.
+      return {
+        error:
+          'No hay ningún producto con ese productoId: probablemente el id está mal. Búscalo por su nombre con "buscar_productos" y usa el productoId que devuelva. NO le digas al cliente que no está disponible por este error.',
+      }
+    }
     const disp = await MenuHoyService.disponibilidad(business.id)
     if (disp.agotados.has(p.id) || disp.ocultos.has(p.id)) {
       return { error: `Hoy no hay ${p.name}. Ofrece otra opción de la carta.` }
@@ -1732,7 +1827,9 @@ FORMATO (WhatsApp, no Markdown)
       })),
       nota: pedidos.length
         ? 'Si el envío aún no tiene guía, dile que el negocio la enviará apenas despache.'
-        : 'No hay pedidos con este número.',
+        : (await this.atendidoPorHumano(business.id, phone))
+          ? 'No hay pedidos REGISTRADOS en el sistema con este número, pero una persona del equipo atendió a este cliente por chat y pudo cerrar el pedido sin registrarlo. NO le digas que no existe ni que no lo encuentras: responde con lo que dice la conversación (mensajes marcados como escritos por el equipo) y, si falta algo, usa "derivar_a_humano".'
+          : 'No hay pedidos registrados con este número. No afirmes que el pedido no existe: pregúntale con amabilidad con qué número o nombre lo hizo y, si insiste en que ya lo hizo, usa "derivar_a_humano".',
     }
   }
 
@@ -1907,7 +2004,7 @@ FORMATO (WhatsApp, no Markdown)
     await this.pausar(
       business.id,
       phone,
-      this.pausaHumanoMin(),
+      this.pausaHumanoMin(business),
       motivo || 'Pidió hablar con una persona'
     )
     const titulo = 'Un cliente necesita atención en WhatsApp'

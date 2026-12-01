@@ -108,7 +108,17 @@ export interface ConfigVendedor {
   descuentos: string
   sedes: Sede[]
   restaurante: ConfigRestaurante
+  /**
+   * Minutos que el asistente calla con un cliente después de que una persona
+   * del negocio le escribe (desde el celular o el panel). Cada mensaje nuevo
+   * de la persona vuelve a contar. Null = el valor por defecto del servidor.
+   */
+  pausaHumanoMin: number | null
 }
+
+/** Límites de la pausa por atención humana: de 15 minutos a 7 días. */
+export const PAUSA_HUMANO_MIN = 15
+export const PAUSA_HUMANO_MAX = 7 * 24 * 60
 
 /** Archivo que acompaña al saludo (catálogo en PDF, lista de precios…). */
 export interface DocumentoSaludo {
@@ -174,6 +184,7 @@ export const CONFIG_POR_DEFECTO: ConfigVendedor = {
     sugerencias: '',
     reservas: { activo: false, instrucciones: '' },
   },
+  pausaHumanoMin: null,
 }
 
 const texto = (v: unknown, max: number) => String(v ?? '').trim().slice(0, max)
@@ -311,6 +322,11 @@ export default class SellerConfigService {
           instrucciones: texto(c.restaurante?.reservas?.instrucciones, 600),
         },
       },
+      pausaHumanoMin: (() => {
+        const n = numero(c.pausaHumanoMin)
+        if (n === null) return null
+        return Math.min(PAUSA_HUMANO_MAX, Math.max(PAUSA_HUMANO_MIN, Math.round(n)))
+      })(),
     }
   }
 
