@@ -70,7 +70,7 @@ export class WhatsappPanelController {
           instructions: business.aiAgentInstructions ?? '',
           // Sin OPENAI_API_KEY en el servidor el asistente no puede funcionar.
           available: SalesAgentService.disponible(),
-          pauseMinutes: SalesAgentService.pausaHumanoMin(),
+          pauseMinutes: SalesAgentService.pausaHumanoMin(business),
         },
       },
     }
@@ -102,6 +102,7 @@ export class WhatsappPanelController {
         currencySymbol: business.currencySymbol || 'S/',
         businessName: business.name,
         isRestaurant: business.esRestaurante,
+        pausaHumanoPorDefecto: SalesAgentService.pausaHumanoPorDefecto(),
       },
     }
   }
@@ -379,7 +380,7 @@ export class WhatsappPanelController {
     await SalesAgentService.pausar(
       business.id,
       destino,
-      SalesAgentService.pausaHumanoMin(),
+      SalesAgentService.pausaHumanoMin(business),
       'El negocio respondió desde el panel'
     )
     return { status: 'success', message: 'Enviando…' }
@@ -716,14 +717,18 @@ export default class WhatsappBotController {
       .trim()
       .slice(0, 2000)
     if (!telefono) return { status: 'success' }
-    if (cuerpo) await NotificationService.registrar(business.id, telefono, 'out', cuerpo, false)
-    // Bienvenida/ausencia automática de WhatsApp Business: se anota, pero no
+    // Bienvenida/ausencia automática de WhatsApp Business: se anota como
+    // automática (el asistente no la toma por una persona del equipo) y no
     // es el dueño tomando la conversación.
-    if (pause === false) return { status: 'success' }
+    const automatica = pause === false
+    if (cuerpo) {
+      await NotificationService.registrar(business.id, telefono, 'out', cuerpo, automatica)
+    }
+    if (automatica) return { status: 'success' }
     await SalesAgentService.pausar(
       business.id,
       telefono,
-      SalesAgentService.pausaHumanoMin(),
+      SalesAgentService.pausaHumanoMin(business),
       'El negocio respondió desde el celular'
     )
     return { status: 'success' }
