@@ -10,6 +10,7 @@ import logger from '@adonisjs/core/services/logger'
 import Business from '#models/business'
 import Customer from '#models/customer'
 import PushService from '#services/push_service'
+import PanelNotificationService from '#services/panel_notification_service'
 import env from '#start/env'
 import db from '@adonisjs/lucid/services/db'
 import { DateTime } from 'luxon'
@@ -60,6 +61,7 @@ export class WhatsappPanelController {
         status: sesion.status,
         qr: sesion.status === 'qr' ? sesion.qr : null,
         connectedPhone: sesion.connectedPhone,
+        reason: sesion.status === 'disconnected' ? sesion.reason : null,
         pendingMessages: Number(pendientes?.total ?? 0),
         templates: Object.fromEntries(
           EVENTOS.map((e) => [e, NotificationService.plantillaDe(business, e)])
@@ -256,7 +258,7 @@ export class WhatsappPanelController {
 
   public async connect({ business }: HttpContext) {
     const sesion = await this.sesion(business.id)
-    sesion.merge({ desired: 'connected', status: 'connecting', qr: null })
+    sesion.merge({ desired: 'connected', status: 'connecting', qr: null, reason: null })
     await sesion.save()
     return { status: 'success', message: 'Solicitando conexión…' }
   }
@@ -266,7 +268,7 @@ export class WhatsappPanelController {
     // Se marca ya como desconectado: si el bot no tenía sesión levantada no
     // habrá nadie que lo reporte, y el panel se quedaría en «Conectando…».
     // Si sí la tenía, el bot lo confirma al cerrarla.
-    sesion.merge({ desired: 'disconnected', status: 'disconnected', qr: null })
+    sesion.merge({ desired: 'disconnected', status: 'disconnected', qr: null, reason: null })
     await sesion.save()
     return { status: 'success', message: 'Desconectando…' }
   }
@@ -481,13 +483,24 @@ export default class WhatsappBotController {
         status: 'disconnected',
       }))
 
-    const { status, qr, connectedPhone } = request.only(['status', 'qr', 'connectedPhone'])
+    const { status, qr, connectedPhone, reason } = request.only([
+      'status',
+      'qr',
+      'connectedPhone',
+      'reason',
+    ])
+    // Estaba funcionando y el bot no pudo recuperarlo: hay que avisar al dueño.
+    // (Un QR vencido no cuenta: el dueño está en el panel mirándolo.)
+    const seCayo =
+      sesion.status === 'connected' && status === 'disconnected' && sesion.desired === 'connected'
     sesion.merge({
       status: status ?? sesion.status,
       qr: status === 'qr' ? (qr ?? null) : null,
       connectedPhone: connectedPhone ?? (status === 'connected' ? sesion.connectedPhone : null),
+      reason: status === 'disconnected' && typeof reason === 'string' ? reason.slice(0, 20) : null,
     })
     await sesion.save()
+    if (seCayo) await PanelNotificationService.whatsappDesconectado(business, sesion.reason)
 
     return { status: 'success' }
   }

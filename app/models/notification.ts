@@ -9,7 +9,7 @@ export default class Notification extends BaseModel {
   declare businessId: number
 
   @column()
-  declare type: 'pedido' | 'mensaje'
+  declare type: 'pedido' | 'mensaje' | 'whatsapp'
 
   @column()
   declare title: string
