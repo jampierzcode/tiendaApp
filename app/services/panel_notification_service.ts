@@ -52,4 +52,31 @@ export default class PanelNotificationService {
       logger.error({ err: error }, 'No se pudo crear la notificación del mensaje')
     }
   }
+
+  /**
+   * El número de WhatsApp del negocio se cayó y el bot no logró recuperarlo solo:
+   * sin esto el dueño se entera cuando sus clientes le reclaman.
+   */
+  static async whatsappDesconectado(business: Business, reason: string | null) {
+    const causa: Record<string, string> = {
+      desvinculado: 'Se cerró la sesión desde el celular. Vuelve a escanear el QR.',
+      otro_bot: 'Otra conexión tomó este número. Entra a reconectarlo.',
+      rechazado: 'WhatsApp rechazó la conexión. Entra a reconectarlo.',
+    }
+    const title = 'WhatsApp desconectado'
+    const body =
+      causa[reason ?? ''] ??
+      'El asistente no está respondiendo a tus clientes. Entra a reconectarlo.'
+    try {
+      await Notification.create({ businessId: business.id, type: 'whatsapp', title, body })
+      await PushService.enviar(business.userId, {
+        title,
+        body,
+        url: `/b/${business.uuid}/whatsapp`,
+        tag: 'whatsapp-desconectado',
+      })
+    } catch (error) {
+      logger.error({ err: error }, 'No se pudo crear el aviso de WhatsApp desconectado')
+    }
+  }
 }

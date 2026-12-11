@@ -1,4 +1,5 @@
 import vine from '@vinejs/vine'
+import { INTERESES_CAMPANIA } from '#services/plan_features'
 
 const password = vine.string().minLength(8)
 
@@ -75,6 +76,10 @@ const businessShape = {
   description: vine.string().trim().maxLength(300).optional(),
   primary_color: vine.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
   secondary_color: vine.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
+  /** Campaña que lo trajo (ver INTERESES_CAMPANIA); el front solo manda valores válidos. */
+  signup_interest: vine.enum(INTERESES_CAMPANIA).optional(),
+  signup_source: vine.string().trim().maxLength(60).optional(),
+  signup_campaign: vine.string().trim().maxLength(80).optional(),
 }
 
 /**

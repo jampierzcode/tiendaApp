@@ -40,22 +40,48 @@ const visiblePorCategoria = (q: any) =>
     )
 
 export default class StorefrontController {
-  private async tiendaPublica(slug: string) {
-    return Business.query()
+  /**
+   * La tienda tal como la ve el público. Con la suscripción vencida (pasada la
+   * gracia) no existe para el público: ni carta, ni productos, ni pedidos. Solo
+   * `show` (para pintar el aviso) y el seguimiento de pedidos ya hechos la ven.
+   */
+  private async tiendaPublica(slug: string, { aunSuspendida = false } = {}) {
+    const business = await Business.query()
       .where('slug', slug)
       .andWhere('is_public', true)
       .andWhere('status', 'activo')
       .preload('bannerImage')
       .preload('currentPlan')
       .first()
+    if (!business) return null
+    if (business.cartaSuspendida && !aunSuspendida) return null
+    return business
   }
 
   /** Datos de la tienda: identidad, contacto y colores. */
   public async show({ params, response }: HttpContext) {
-    const business = await this.tiendaPublica(params.slug)
+    const business = await this.tiendaPublica(params.slug, { aunSuspendida: true })
 
     if (!business) {
       return response.notFound({ status: 'error', message: 'Tienda no encontrada' })
+    }
+
+    // Suspendida: lo justo para el aviso y para que el cliente pueda escribirle.
+    if (business.cartaSuspendida) {
+      return {
+        status: 'success',
+        data: {
+          slug: business.slug,
+          suspendida: true,
+          businessType: business.businessType,
+          name: business.name,
+          logoUrl: business.logoUrl,
+          primaryColor: business.primaryColor,
+          secondaryColor: business.secondaryColor,
+          whatsappPhone: business.whatsappPhone,
+          aceptaPedidos: false,
+        },
+      }
     }
 
     return {
@@ -206,7 +232,7 @@ export default class StorefrontController {
    * teléfono ni dirección, porque el código es correlativo y adivinable.
    */
   public async orderTracking({ params, response }: HttpContext) {
-    const business = await this.tiendaPublica(params.slug)
+    const business = await this.tiendaPublica(params.slug, { aunSuspendida: true })
 
     if (!business) {
       return response.notFound({ status: 'error', message: 'Tienda no encontrada' })
@@ -920,7 +946,7 @@ export default class StorefrontController {
 
   /** El cliente confirma que abrió WhatsApp: sirve para medir conversión. */
   public async markOrderSent({ params, response }: HttpContext) {
-    const business = await this.tiendaPublica(params.slug)
+    const business = await this.tiendaPublica(params.slug, { aunSuspendida: true })
 
     if (!business) {
       return response.notFound({ status: 'error', message: 'Tienda no encontrada' })

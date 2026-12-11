@@ -27,6 +27,10 @@ export default class WhatsappSession extends BaseModel {
   @column()
   declare connectedPhone: string | null
 
+  /** Por qué quedó desconectada (lo informa el bot); null si no aplica. */
+  @column()
+  declare reason: string | null
+
   @column.dateTime({ autoCreate: true, autoUpdate: true })
   declare updatedAt: DateTime
 }

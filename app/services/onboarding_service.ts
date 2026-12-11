@@ -10,6 +10,7 @@ import ProductModifierGroup from '#models/product_modifier_group'
 import ProductVariation from '#models/product_variation'
 import type User from '#models/user'
 import { PAISES, validarWhatsapp, type CodigoPais } from '#services/countries'
+import type { InteresCampania } from '#services/plan_features'
 import InventoryService from '#services/inventory_service'
 import SlugService from '#services/slug_service'
 import StorageService from '#services/storage_service'
@@ -35,6 +36,9 @@ export type BusinessInput = {
   description?: string
   primary_color?: string
   secondary_color?: string
+  signup_interest?: InteresCampania
+  signup_source?: string
+  signup_campaign?: string
 }
 
 /**
@@ -85,6 +89,9 @@ export default class OnboardingService {
           isPublic: true,
           subscriptionStatus: 'trial',
           trialEndsAt: DateTime.now().plus({ days: TRIAL_DAYS }),
+          signupInterest: input.signup_interest ?? null,
+          signupSource: input.signup_source || null,
+          signupCampaign: input.signup_campaign || null,
         },
         opts
       )
