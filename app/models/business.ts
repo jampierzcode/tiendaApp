@@ -9,7 +9,11 @@ import Customer from './customer.js'
 import type { BelongsTo, HasMany } from '@adonisjs/lucid/types/relations'
 import SlugService from '#services/slug_service'
 import Plan from './plan.js'
-import { TODAS_LAS_FUNCIONES, type Funcion } from '#services/plan_features'
+import {
+  TODAS_LAS_FUNCIONES,
+  type Funcion,
+  type InteresCampania,
+} from '#services/plan_features'
 
 export default class Business extends BaseModel {
   @column({ isPrimary: true })
@@ -175,6 +179,20 @@ export default class Business extends BaseModel {
   @column.dateTime()
   declare paidUntil: DateTime | null
 
+  // --- Campaña de origen (ver migración signup_campaign) ---
+
+  /** Plan del anuncio que lo trajo: 'qr' | 'pedidos' | 'pdv' | 'ia'. Null = llegó sin campaña. */
+  @column()
+  declare signupInterest: InteresCampania | null
+
+  /** utm_source del enlace de registro (facebook, tiktok, instagram…). */
+  @column()
+  declare signupSource: string | null
+
+  /** utm_campaign del enlace de registro. */
+  @column()
+  declare signupCampaign: string | null
+
   /** polleria, cafeteria, cevicheria, comida_rapida, ropa, repuestos… Solo informativo. */
   @column()
   declare businessSubtype: string | null
@@ -246,6 +264,23 @@ export default class Business extends BaseModel {
   get subscriptionExpired() {
     return this.effectiveSubscriptionStatus === 'expired'
   }
+
+  /**
+   * ¿La carta/tienda pública deja de mostrarse? Sí, pasados unos días de
+   * gracia desde el vencimiento: sin esto, el QR de la carta seguía sirviendo
+   * gratis para siempre después de la prueba. La gracia cubre el pago que se
+   * cobra por WhatsApp y se registra a mano con algo de demora.
+   */
+  get cartaSuspendida() {
+    if (!this.subscriptionExpired) return false
+    const fechas = [this.trialEndsAt, this.paidUntil].filter((f): f is DateTime => Boolean(f))
+    // Vencido sin fecha (todo anulado): no hay gracia que contar.
+    if (!fechas.length) return true
+    const fin = DateTime.max(...fechas)
+    return fin.plus({ days: Business.GRACIA_CARTA_DIAS }) < DateTime.now()
+  }
+
+  static readonly GRACIA_CARTA_DIAS = 3
 
   /** Días que le quedan a la prueba; null si no está en prueba. */
   @computed()

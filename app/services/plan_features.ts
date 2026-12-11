@@ -137,3 +137,28 @@ export const COMPLEMENTOS: Partial<Record<Funcion, { label: string; precio: numb
 export function funcionDeRuta(recurso: string): Funcion | null {
   return REGLAS_RUTA.find((r) => r.patron.test(recurso))?.funcion ?? null
 }
+
+/**
+ * Campañas de registro: el anuncio (o la tarjeta de plan de la web) lleva
+ * `/suscripcion?plan=qr|pedidos|pdv|ia`. Cada interés apunta a la función que
+ * lo define; el plan recomendado es el más barato del rubro que la incluye (en
+ * restaurante, «pedidos» cae en el plan IA, el único con pedidos en línea).
+ */
+export const INTERESES_CAMPANIA = ['qr', 'pedidos', 'pdv', 'ia'] as const
+export type InteresCampania = (typeof INTERESES_CAMPANIA)[number]
+
+export function funcionDelInteres(
+  interes: InteresCampania,
+  tipo: 'retail' | 'restaurant'
+): Funcion {
+  switch (interes) {
+    case 'qr':
+      return 'qr'
+    case 'pedidos':
+      return 'pedidos_online'
+    case 'pdv':
+      return tipo === 'restaurant' ? 'salon' : 'pos'
+    case 'ia':
+      return 'vendedor_ia'
+  }
+}

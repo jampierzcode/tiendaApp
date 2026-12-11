@@ -1,6 +1,6 @@
 import Plan from '#models/plan'
 import Subscription from '#models/subscription'
-import { FUNCIONES } from '#services/plan_features'
+import { FUNCIONES, funcionDelInteres } from '#services/plan_features'
 import type { HttpContext } from '@adonisjs/core/http'
 import env from '#start/env'
 
@@ -18,6 +18,12 @@ export default class MyPlanController {
       .where((q) => q.where('business_type', business.businessType).orWhereNull('business_type'))
       .preload('prices', (p) => p.where('is_active', true).orderBy('interval', 'asc'))
       .orderBy('sort_order', 'asc')
+
+    // Plan del anuncio que lo trajo: el más barato del rubro que tiene esa función.
+    const funcion = business.signupInterest
+      ? funcionDelInteres(business.signupInterest, business.businessType)
+      : null
+    const recomendado = funcion ? planes.find((p) => p.features?.includes(funcion)) : undefined
 
     return {
       status: 'success',
@@ -50,6 +56,7 @@ export default class MyPlanController {
           paymentMethod: s.paymentMethod,
         })),
         plans: planes,
+        recommendedPlanId: recomendado?.id ?? null,
         soporteWhatsapp: env.get('SUPPORT_WHATSAPP') ?? null,
       },
     }
