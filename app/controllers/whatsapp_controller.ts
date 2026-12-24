@@ -388,16 +388,25 @@ export class WhatsappPanelController {
     return { status: 'success', message: 'Enviando…' }
   }
 
-  /** Total de mensajes sin leer: alimenta el globito y las notificaciones. */
+  /** Mensajes sin leer (total y el más reciente): alimenta el globito y las notificaciones. */
   public async unread({ business }: HttpContext) {
-    const fila = await db
-      .from('whatsapp_messages')
-      .where('business_id', business.id)
-      .andWhere('direction', 'in')
-      .whereNull('read_at')
-      .count('* as total')
-      .first()
-    return { status: 'success', data: { unread: Number(fila?.total ?? 0) } }
+    const sinLeer = () =>
+      WhatsappMessage.query()
+        .where('business_id', business.id)
+        .andWhere('direction', 'in')
+        .whereNull('read_at')
+    const [fila, ultimo] = await Promise.all([
+      sinLeer().count('* as total').first(),
+      sinLeer().orderBy('id', 'desc').first(),
+    ])
+    return {
+      status: 'success',
+      data: {
+        unread: Number(fila?.$extras.total ?? 0),
+        lastId: ultimo?.id ?? 0,
+        lastContact: ultimo?.contact ?? null,
+      },
+    }
   }
 
   public async saveTemplates({ business, request }: HttpContext) {
@@ -591,8 +600,9 @@ export default class WhatsappBotController {
         title: `💬 ${quien}`,
         body: `${texto.slice(0, 110)}${atiendeIa ? ' · Lo atiende tu vendedor IA' : ''}`,
         url: `/b/${business.uuid}/chat`,
-        // Misma etiqueta que el aviso de la pestaña: si llegan los dos, se ve uno solo.
-        tag: 'chat',
+        // Una etiqueta por cliente: el aviso de uno no tapa el de otro. Es la misma
+        // que usa la pestaña: si llegan los dos, se ve uno solo.
+        tag: `chat-${digitos.slice(-9)}`,
       })
     } catch (error) {
       logger.error({ err: error }, 'No se pudo avisar el mensaje de WhatsApp')
@@ -683,7 +693,7 @@ export default class WhatsappBotController {
 
     // Conversación tomada por el dueño: ni IA ni reglas.
     if (!salida && (await SalesAgentService.enPausa(business.id, telefono))) {
-      return { status: 'success', reply: null, media: [] }
+      return { status: 'success', reply: null, media: [], atiendePersona: true }
     }
 
     if (!salida) {
@@ -706,7 +716,10 @@ export default class WhatsappBotController {
     }
     for (const m of salida.media.filter((x) => x.trasTexto)) await anotar(m)
 
-    return { status: 'success', reply: salida.reply, media: salida.media }
+    // Si en este turno se derivó a una persona, el bot se despide pero deja el
+    // chat sin leer en el celular, para que alguien del negocio lo vea.
+    const atiendePersona = await SalesAgentService.enPausa(business.id, telefono)
+    return { status: 'success', reply: salida.reply, media: salida.media, atiendePersona }
   }
 
   /**
